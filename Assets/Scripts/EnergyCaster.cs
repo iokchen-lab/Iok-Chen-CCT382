@@ -1,4 +1,3 @@
-using System.Collections;
 using UnityEngine;
 using UnityEngine.InputSystem;
 
@@ -10,8 +9,9 @@ public class EnergyCaster : MonoBehaviour
     [Header("Cast Animation")]
     public Animator animator;
     public string castTrigger = "Cast";
-    [Min(0f)] public float releaseDelay = 0.8f;
-    [Min(0f)] public float castLockDuration = 2.7f;
+    [Header("Animation Event Safety")]
+    [Tooltip("Emergency unlock only if an end event is missing. Does not release a spell.")]
+    [Min(1f)] public float missingEventTimeout = 10f;
 
     [Header("Effects")]
     public ParticleSystem castVFX;
@@ -34,7 +34,13 @@ public class EnergyCaster : MonoBehaviour
     [Min(0f)] public float castRange = 2f;
     public LayerMask hitLayers = Physics.DefaultRaycastLayers;
 
-    private Coroutine castRoutine;
+    [Header("Lab 11: Guard Stun")]
+    [Min(0f)] public float stunDuration = 4f;
+
+    private PlayerMovementInput movementInput;
+    private CharacterMovement characterMovement;
+    private bool spellReleased;
+    private float castElapsed;
     private bool isCasting;
     public bool IsCasting => isActiveAndEnabled && isCasting;
     private float nextCastTime;
@@ -43,6 +49,8 @@ public class EnergyCaster : MonoBehaviour
 
     private void Awake()
     {
+        movementInput = GetComponent<PlayerMovementInput>();
+        characterMovement = GetComponent<CharacterMovement>();
         if (currentEnergy != null && maxEnergy != null)
             currentEnergy.value = maxEnergy.value;
     }
@@ -51,6 +59,8 @@ public class EnergyCaster : MonoBehaviour
     {
         nextCastTime = 0f;
         isCasting = false;
+        spellReleased = false;
+        castElapsed = 0f;
 
         if (castAction == null || castAction.action == null)
             return;
@@ -64,6 +74,23 @@ public class EnergyCaster : MonoBehaviour
 
     private void Update()
     {
+        // A missing/ interrupted end event must not permanently lock movement.
+        // Normal release and finish timing come ONLY from animation events.
+        if (isCasting)
+        {
+            if (animator == null || !animator.isActiveAndEnabled)
+            {
+                CancelCast();
+                return;
+            }
+            castElapsed += Time.deltaTime * Mathf.Abs(animator.speed);
+            if (castElapsed >= missingEventTimeout)
+            {
+                Debug.LogWarning("Cast end event was not received. Check the Cast clip events.", this);
+                CancelCast();
+                return;
+            }
+        }
         if (currentEnergy == null || maxEnergy == null ||
             isCasting || Time.time < nextRegenTime || regenPerSecond <= 0f)
             return;
@@ -80,12 +107,7 @@ public class EnergyCaster : MonoBehaviour
 
     private void OnDisable()
     {
-        if (castRoutine != null)
-        {
-            StopCoroutine(castRoutine);
-            castRoutine = null;
-        }
-        isCasting = false;
+        CancelCast();
 
         if (castAction == null || castAction.action == null)
             return;
@@ -98,10 +120,19 @@ public class EnergyCaster : MonoBehaviour
 
     private void OnCast(InputAction.CallbackContext context)
     {
+        if (Time.timeScale == 0f) return;
+
         if (currentEnergy == null || onEnergyChanged == null)
             return;
 
         if (isCasting || Time.time < nextCastTime)
+            return;
+
+        // Reject before charging energy or setting a trigger. No queued cast.
+        // CrouchHeld reads current input even before movement Update runs.
+        if ((movementInput != null && movementInput.CrouchHeld) ||
+            (characterMovement != null && characterMovement.IsCrouching) ||
+            (animator != null && animator.GetBool("Crouch")))
             return;
 
         if (currentEnergy.value < energyCost)
@@ -110,8 +141,17 @@ public class EnergyCaster : MonoBehaviour
             return;
         }
 
+        if (animator == null || !animator.isActiveAndEnabled ||
+            string.IsNullOrEmpty(castTrigger))
+        {
+            Debug.LogWarning("Assign an active Animator and Cast trigger before casting.", this);
+            return;
+        }
+
         // Set the lock before raising events to prevent duplicate casts.
         isCasting = true;
+        spellReleased = false;
+        castElapsed = 0f;
         currentEnergy.value -= energyCost;
         nextCastTime = Time.time + cooldown;
         nextRegenTime = Time.time + regenDelay;
@@ -122,24 +162,17 @@ public class EnergyCaster : MonoBehaviour
             isCasting = false;
             return;
         }
-        castRoutine = StartCoroutine(CastSequence());
+        animator.ResetTrigger("Jump");
+        animator.ResetTrigger(castTrigger);
+        animator.SetTrigger(castTrigger);
     }
 
-    private IEnumerator CastSequence()
+    // Called by CastAnimationEvents on the Animator's GameObject.
+    public void ReleaseSpellFromAnimation()
     {
-        bool playAnimation = animator != null &&
-            animator.isActiveAndEnabled && !string.IsNullOrEmpty(castTrigger);
-        float delay = playAnimation ? releaseDelay : 0f;
-        float lockTime = playAnimation
-            ? Mathf.Max(castLockDuration, delay) : 0f;
-        if (playAnimation)
-        {
-            animator.ResetTrigger(castTrigger);
-            animator.SetTrigger(castTrigger);
-        }
-
-        if (delay > 0f)
-            yield return new WaitForSeconds(delay);
+        if (!isActiveAndEnabled || !isCasting || spellReleased || Time.timeScale == 0f)
+            return;
+        spellReleased = true;
 
         // Particle, sound event and hit check occur together at release.
         if (castVFX != null)
@@ -153,11 +186,24 @@ public class EnergyCaster : MonoBehaviour
         CheckHit();
         nextRegenTime = Time.time + regenDelay;
 
-        float remaining = lockTime - delay;
-        if (remaining > 0f)
-            yield return new WaitForSeconds(remaining);
+    }
+
+    public void FinishCastFromAnimation()
+    {
+        if (!isActiveAndEnabled || !isCasting || Time.timeScale == 0f) return;
+        if (!spellReleased)
+            Debug.LogWarning("Cast finished without a release event. Check event order.", this);
+        CancelCast();
+    }
+
+    public void CancelCast()
+    {
+        if (isCasting) nextRegenTime = Time.time + regenDelay;
         isCasting = false;
-        castRoutine = null;
+        spellReleased = false;
+        castElapsed = 0f;
+        if (animator != null && !string.IsNullOrEmpty(castTrigger))
+            animator.ResetTrigger(castTrigger);
     }
 
     private void CheckHit()
@@ -174,6 +220,13 @@ public class EnergyCaster : MonoBehaviour
         if (Physics.Raycast(origin, direction, out RaycastHit hit,
             castRange, hitLayers, QueryTriggerInteraction.Ignore))
         {
+            GuardAI guard = hit.collider.GetComponentInParent<GuardAI>();
+            if (guard != null)
+            {
+                guard.Stun(stunDuration);
+                Debug.Log($"Guard stunned: {guard.name}");
+            }
+
             FlashOnHit target =
                 hit.collider.GetComponentInParent<FlashOnHit>();
 

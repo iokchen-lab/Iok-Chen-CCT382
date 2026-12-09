@@ -26,6 +26,10 @@ public class CharacterMovement : MonoBehaviour
     private Vector3 standingCenter;
     private float verticalVelocity;
 
+    // Include the shortened collider when a ceiling prevents standing.
+    public bool IsCrouching => controller != null &&
+        controller.height < standingHeight - 0.01f;
+
     private void Awake()
     {
         controller = GetComponent<CharacterController>();
@@ -80,7 +84,10 @@ public class CharacterMovement : MonoBehaviour
             controller.isGrounded &&
             (movementInput.IsCrouching || mustRemainCrouched);
 
+        // The same effective crouch state drives pose, collider and camera.
         animator.SetBool("Crouch", isCrouching);
+        if (movementInput.IsCasting)
+            animator.ResetTrigger("Jump");
 
 
         if (cameraTarget != null)
@@ -148,7 +155,7 @@ public class CharacterMovement : MonoBehaviour
                 verticalVelocity = -2f;
             }
 
-            if (movementInput.JumpPressedThisFrame && !isCrouching)
+            if (!movementInput.IsCasting && movementInput.JumpPressedThisFrame && !isCrouching)
             {
                 verticalVelocity = Mathf.Sqrt(jumpHeight * -2f * gravity);
                 animator.SetTrigger("Jump");

@@ -68,8 +68,14 @@ public class PlayerMovementInput : MonoBehaviour
         private set => rawMoveInput = value;
     }
     public bool IsSprinting { get; private set; }
-    public bool JumpPressedThisFrame { get; private set; }
-    public bool IsCrouching { get; private set; }
+    public bool IsCasting => energyCaster != null && energyCaster.IsCasting;
+    // Read the action directly: Cast callbacks run before Update.
+    public bool CrouchHeld => crouchAction != null && crouchAction.IsPressed();
+    private int jumpBlockedFrame = -1;
+    public bool JumpPressedThisFrame => !IsCasting &&
+        Time.frameCount != jumpBlockedFrame && jumpAction != null &&
+        jumpAction.WasPressedThisFrame();
+    public bool IsCrouching => !IsCasting && CrouchHeld;
 
     // ------------------------------------------------------------------
     // Awake() runs ONCE, right when the game starts - before anything else.
@@ -163,9 +169,8 @@ public class PlayerMovementInput : MonoBehaviour
         // right now?" It comes back as a Vector2: x is left/right, y is
         // up/down. (0,0) means no input at all.
         MoveInput = moveAction != null ? moveAction.ReadValue<Vector2>() : Vector2.zero;
-        JumpPressedThisFrame =
-            jumpAction != null && jumpAction.WasPressedThisFrame();
-        IsCrouching = crouchAction != null && crouchAction.IsPressed();
+        if (IsCasting)
+            jumpBlockedFrame = Time.frameCount;
 
         // ------------------------------------------------------------
         // TODO (this is the one part you write):
